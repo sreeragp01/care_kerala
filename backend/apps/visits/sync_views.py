@@ -95,3 +95,57 @@ class SyncPullView(APIView):
             'visits': HomeVisitSerializer(visits, many=True).data,
             'synced_at': timezone.now().isoformat()
         })
+
+
+class SyncV2PushView(APIView):
+    """Sync 2.0: Idempotent batch push with transaction atomicity and conflict resolution."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from .sync_engine import OfflineSyncEngine
+        user = request.user
+        device_id = request.data.get('device_id', 'unknown_flutter_device')
+        operations = request.data.get('operations', [])
+
+        if not operations:
+            return Response({'error': 'No operations provided in batch'}, status=400)
+
+        result = OfflineSyncEngine.process_mutation_batch(
+            user=user,
+            device_id=device_id,
+            operations=operations
+        )
+        return Response(result, status=200)
+
+
+class SyncV2PullView(APIView):
+    """Sync 2.0: Delta-sync pulling only mutations created/updated since timestamp."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        org = getattr(user, 'organization', None)
+        since_str = request.query_params.get('since')
+
+        patients_qs = Patient.objects.filter(organization=org) if org else Patient.objects.none()
+        visits_qs = HomeVisit.objects.filter(organization=org) if org else HomeVisit.objects.none()
+        vitals_qs = VitalsReading.objects.filter(patient__organization=org) if org else VitalsReading.objects.none()
+
+        if since_str:
+            try:
+                since_dt = timezone.datetime.fromisoformat(since_str)
+                patients_qs = patients_qs.filter(created_at__gte=since_dt)
+                visits_qs = visits_qs.filter(created_at__gte=since_dt)
+                vitals_qs = vitals_qs.filter(recorded_at__gte=since_dt)
+            except Exception:
+                pass
+
+        from apps.patients.serializers import VitalsReadingSerializer
+        return Response({
+            'synced_at': timezone.now().isoformat(),
+            'delta_sync': bool(since_str),
+            'patients': PatientSerializer(patients_qs[:100], many=True).data,
+            'visits': HomeVisitSerializer(visits_qs[:100], many=True).data,
+            'vitals': VitalsReadingSerializer(vitals_qs[:100], many=True).data,
+        })
+

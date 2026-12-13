@@ -7,6 +7,7 @@ class OrganizationStatus(models.TextChoices):
     ACTIVE = 'ACTIVE', 'Active'
     REJECTED = 'REJECTED', 'Application Rejected'
     SUSPENDED = 'SUSPENDED', 'Suspended'
+    ARCHIVED = 'ARCHIVED', 'Archived'
 
 class Organization(models.Model):
     """Core Multi-tenant Organization entity (Palliative Units, Hospitals, Trusts, Clinics)"""
@@ -19,6 +20,7 @@ class Organization(models.Model):
         choices=OrganizationStatus.choices,
         default=OrganizationStatus.ACTIVE
     )
+    is_archived = models.BooleanField(default=False)
     
     # Financial Escrow & Donation Gateways
     upi_id = models.CharField(max_length=100, blank=True, default='')
@@ -33,5 +35,9 @@ class Organization(models.Model):
     total_visits_count = models.IntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    def is_operational(self) -> bool:
+        """Returns True if organization is fully active and not suspended or archived."""
+        return self.status == OrganizationStatus.ACTIVE and not self.is_archived
+
     def __str__(self):
-        return f"{self.name} ({self.district})"
+        return f"{self.name} ({self.district}) - {self.status}"

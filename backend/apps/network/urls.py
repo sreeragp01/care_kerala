@@ -1,4 +1,4 @@
-from django.urls import path
+from django.urls import path, include
 from .views import (
     PublicDirectoryListView,
     HospitalDetailView,
@@ -136,5 +136,8 @@ urlpatterns = [
     
     # Platform Administration
     path('admin/dashboard/', PlatformAdminDashboardView.as_view(), name='network_admin_dashboard'),
+
+    # Phase 21 Emergency & Disaster Operations
+    path('emergency/', include('apps.network.emergency_urls')),
 ]
 

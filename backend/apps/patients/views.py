@@ -7,13 +7,15 @@ from apps.authentication.permissions import IsSameOrganizationTenant
 from .models import (
     Patient, CarePlan, CareTeam, CareTeamMember, CareTeamRole, PatientCareGoal,
     CaregiverAccess, CaregiverPermission, MedicationPlan, MedicationAdministration,
-    VitalsReading, PatientAuditLog
+    VitalsReading, PatientAuditLog, PatientConsent, PatientDataScope, ConsentPurpose, ConsentStatus
 )
 from .serializers import (
     PatientSerializer, CarePlanSerializer, CareTeamSerializer, CareTeamMemberSerializer,
     PatientCareGoalSerializer, CaregiverAccessSerializer, MedicationPlanSerializer,
-    MedicationAdministrationSerializer, VitalsReadingSerializer, PatientAuditLogSerializer
+    MedicationAdministrationSerializer, VitalsReadingSerializer, PatientAuditLogSerializer,
+    PatientConsentSerializer
 )
+from .consent_engine import ConsentAccessEvaluator
 from apps.visits.palliative_engine import PalliativeCareEngine
 
 
@@ -76,15 +78,23 @@ class PatientViewSet(viewsets.ModelViewSet):
 
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
+        purpose = request.query_params.get('purpose', ConsentPurpose.DIRECT_TREATMENT)
         
-        # Privacy check for family members
-        if request.user.role == UserRole.FAMILY_MEMBER:
-            grant = CaregiverAccess.objects.filter(patient=instance, user=request.user, is_active=True).first()
-            if not grant or not grant.has_permission(CaregiverPermission.VIEW_BASIC_INFO):
-                return Response({'detail': 'You do not have permission to view this patient profile.'}, status=403)
+        # Privacy & Consent Check via ConsentAccessEvaluator
+        allowed, reason, allowed_scopes = ConsentAccessEvaluator.evaluate(
+            user=request.user,
+            patient=instance,
+            purpose=purpose
+        )
 
-        self._log_audit(request, instance, 'VIEW', 'Viewed patient profile and medical record')
-        return super().retrieve(request, *args, **kwargs)
+        if not allowed:
+            self._log_audit(request, instance, 'UNAUTHORIZED_ACCESS_ATTEMPT', f"Denied: {reason}")
+            return Response({'detail': f'Access Denied: {reason}'}, status=status.HTTP_403_FORBIDDEN)
+
+        self._log_audit(request, instance, 'VIEW', f'Viewed patient profile. Purpose: {purpose}, Scopes: {allowed_scopes}')
+        serializer = self.get_serializer(instance)
+        sanitized_data = ConsentAccessEvaluator.sanitize_payload(serializer.data, allowed_scopes)
+        return Response(sanitized_data)
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -94,6 +104,36 @@ class PatientViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         patient = serializer.save()
         self._log_audit(self.request, patient, 'UPDATE', f'Updated profile for {patient.name}')
+
+    @action(detail=True, methods=['get', 'post'], url_path='consents')
+    def manage_consents(self, request, pk=None):
+        patient = self.get_object()
+        if request.method == 'GET':
+            consents = patient.consent_records.all().order_by('-created_at')
+            return Response(PatientConsentSerializer(consents, many=True).data)
+        elif request.method == 'POST':
+            data = request.data.copy()
+            data['patient'] = patient.id
+            serializer = PatientConsentSerializer(data=data)
+            if serializer.is_valid():
+                consent = serializer.save(patient=patient)
+                self._log_audit(request, patient, 'CONSENT_GRANTED', f"Granted consent for {consent.purpose} to {consent.granted_to_role or consent.granted_to_user}")
+                return Response(serializer.data, status=status.HTTP_201_CREATED)
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=True, methods=['post'], url_path='consents/(?P<consent_id>[^/.]+)/revoke')
+    def revoke_consent(self, request, pk=None, consent_id=None):
+        patient = self.get_object()
+        try:
+            consent = patient.consent_records.get(id=consent_id)
+            consent.status = ConsentStatus.REVOKED
+            consent.revoked_at = timezone.now()
+            consent.revocation_reason = request.data.get('reason', 'Revoked by authorized clinician or patient')
+            consent.save()
+            self._log_audit(request, patient, 'CONSENT_REVOKED', f"Revoked consent #{consent.id} for {consent.purpose}")
+            return Response({'status': 'revoked', 'consent_id': consent.id})
+        except PatientConsent.DoesNotExist:
+            return Response({'error': 'Consent record not found'}, status=status.HTTP_404_NOT_FOUND)
 
     @action(detail=True, methods=['post'])
     def add_vitals(self, request, pk=None):
@@ -112,6 +152,7 @@ class PatientViewSet(viewsets.ModelViewSet):
 
             return Response(serializer.data, status=201)
         return Response(serializer.errors, status=400)
+
 
     @action(detail=True, methods=['post'])
     def escalate_emergency(self, request, pk=None):

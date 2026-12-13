@@ -5,7 +5,7 @@ from apps.authentication.models import User, UserRole
 from apps.patients.models import Patient
 from apps.visits.models import HomeVisit, VisitStatus
 from apps.inventory.models import MedicineItem
-from apps.finance.models import Donation, PaymentStatus
+from apps.finance.models import Donation, DonationStatus
 from apps.alerts.models import ClinicalAlert, AlertSeverity, AlertStatus
 
 class SecurityPenetrationTestCase(TestCase):
@@ -28,8 +28,8 @@ class SecurityPenetrationTestCase(TestCase):
         # Create Records for Org 1
         self.patient_org1 = Patient.objects.create(organization=self.org1, patient_id_code="PAT-01", name="Patient Org1", age=60, gender="Male", blood_group="A+", district="Kozhikode", ward="Ward 1", address="Addr1", phone="9000000001", diagnosis="Diag1")
         self.visit_org1 = HomeVisit.objects.create(organization=self.org1, patient=self.patient_org1, assigned_nurse_name="Nurse Org1", scheduled_date="2026-08-20", scheduled_time="10:00 AM", status=VisitStatus.COMPLETED)
-        self.medicine_org1 = MedicineItem.objects.create(organization=self.org1, name="Paracetamol", stock_quantity=100, unit="tablets", reorder_level=20)
-        self.donation_org1 = Donation.objects.create(organization=self.org1, donor_name="Donor 1", amount=5000.0, payment_status=PaymentStatus.PAID, transaction_id="TXN-01")
+        self.medicine_org1 = MedicineItem.objects.create(organization=self.org1, name="Paracetamol", category="Analgesics", stock_quantity=100, unit="tablets", reorder_level=20, expiry_date="2027-12-31", batch_number="BAT-01")
+        self.donation_org1 = Donation.objects.create(organization=self.org1, donor_name="Donor 1", amount=5000.0, status=DonationStatus.PAID, transaction_id="TXN-01")
         self.alert_org1 = ClinicalAlert.objects.create(organization=self.org1, patient=self.patient_org1, severity=AlertSeverity.CRITICAL, title="Critical Alert Org 1", message="Test alert message", status=AlertStatus.OPEN)
 
         # Create Records for Org 2
@@ -83,6 +83,8 @@ class SecurityPenetrationTestCase(TestCase):
             'ward': 'Ward 5',
             'address': 'Kozhikode',
             'phone': '9991112223',
+            'emergency_contact_name': 'Emergency Contact',
+            'emergency_contact_phone': '9998887776',
             'diagnosis': 'Spoof Test',
             'organization': self.org2.id # Attempting to force Org 2 ID
         }, format='json')

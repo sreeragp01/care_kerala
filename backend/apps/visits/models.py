@@ -4,7 +4,9 @@ from django.utils import timezone
 from apps.organizations.models import Organization
 from apps.patients.models import Patient, CareTeam, VitalsReading
 
+
 class VisitStatus(models.TextChoices):
+
     REQUESTED = 'REQUESTED', 'Requested by Patient / Family'
     ACCEPTED = 'ACCEPTED', 'Accepted by Hospital / Center'
     REJECTED = 'REJECTED', 'Rejected'
@@ -147,3 +149,42 @@ class RouteStop(models.Model):
 
     def __str__(self):
         return f"Stop #{self.sequence_order}: {self.visit.patient.name} ({self.location_area})"
+
+
+class SyncOperationStatus(models.TextChoices):
+    APPLIED = 'APPLIED', 'Applied Successfully'
+    IDEMPOTENT_IGNORED = 'IDEMPOTENT_IGNORED', 'Ignored Duplicate (Idempotent)'
+    MERGED = 'MERGED', 'Merged with Server State'
+    CONFLICT_RESOLVED = 'CONFLICT_RESOLVED', 'Resolved via Conflict Strategy'
+    REJECTED = 'REJECTED', 'Rejected'
+
+
+class SyncResolutionStrategy(models.TextChoices):
+    APPEND_ONLY = 'APPEND_ONLY', 'Append-Only (Vitals & Logs)'
+    CLINICAL_MERGE = 'CLINICAL_MERGE', 'Clinical State Merge'
+    LAST_WRITE_WINS = 'LAST_WRITE_WINS', 'Last-Write-Wins by Timestamp'
+    REJECT_STALE = 'REJECT_STALE', 'Rejected Stale Mutation'
+
+
+class SyncMutationLog(models.Model):
+    operation_id = models.CharField(max_length=64, unique=True, db_index=True)
+    device_id = models.CharField(max_length=128, db_index=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, null=True, blank=True)
+    entity_type = models.CharField(max_length=50)  # VITALS, VISIT, PATIENT, MEDICATION
+    entity_id = models.CharField(max_length=64, blank=True, default='')
+    operation_type = models.CharField(max_length=50)  # CREATE, UPDATE, COMPLETE, LOG_VITALS, RECORD_MEDICATION
+    payload = models.JSONField(default=dict)
+    client_timestamp = models.DateTimeField()
+    server_timestamp = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=30, choices=SyncOperationStatus.choices, default=SyncOperationStatus.APPLIED)
+    resolution_strategy = models.CharField(max_length=30, choices=SyncResolutionStrategy.choices, default=SyncResolutionStrategy.APPEND_ONLY)
+    resolution_notes = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"[{self.status}] Op {self.operation_id[:8]} - {self.entity_type} ({self.operation_type})"
+

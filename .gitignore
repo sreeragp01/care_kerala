@@ -50,6 +50,7 @@ __pycache__/
 *$py.class
 *.sqlite3
 db.sqlite3
+backend/backups/
 # Security & Environment Files
 *.env
 .env

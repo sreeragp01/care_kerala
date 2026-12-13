@@ -1,0 +1,73 @@
+name: CareLink Kerala Production Pipeline
+
+on:
+  push:
+    branches: [ main, production ]
+  pull_request:
+    branches: [ main, production ]
+
+jobs:
+  test_and_security_gate:
+    name: Test & Security Gate
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: carelink_test
+          POSTGRES_USER: carelink_user
+          POSTGRES_PASSWORD: secretpassword
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v3
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies
+        run: |
+          cd backend
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Database Migrations Check
+        run: |
+          cd backend
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate
+
+      - name: Run Full Governance & Security Test Suite (175+ Gate)
+        run: |
+          cd backend
+          python manage.py test apps.authentication.phase16a_tests apps.organizations.phase16b_tests apps.organizations.phase16c_tests apps.patients.phase16d_tests apps.patients.phase16e_tests apps.patients.phase16f_tests apps.authentication.phase16g_tests apps.authentication.admin_governance_security_suite
+
+      - name: Generate SBOM & Dependency Audit
+        run: |
+          cd backend
+          python scripts/sbom_dependency_scan.py
+
+      - name: Verify PITR & Backup Integrity
+        run: |
+          cd backend
+          python scripts/db_backup_pitr.py

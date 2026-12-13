@@ -137,3 +137,17 @@ class PatientAuditLogSerializer(serializers.ModelSerializer):
     class Meta:
         model = PatientAuditLog
         fields = '__all__'
+
+
+class PatientConsentSerializer(serializers.ModelSerializer):
+    class Meta:
+        from .models import PatientConsent
+        model = PatientConsent
+        fields = [
+            'id', 'patient', 'granted_to_role', 'granted_to_user',
+            'purpose', 'allowed_scopes', 'status', 'consent_artifact_type',
+            'witness_name', 'valid_from', 'valid_until', 'revoked_at',
+            'revocation_reason', 'created_at'
+        ]
+        read_only_fields = ['patient', 'created_at']
+

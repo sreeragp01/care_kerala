@@ -223,18 +223,246 @@ class FamilyMemberContact(models.Model):
     phone = models.CharField(max_length=20)
 
 
+class PatientDataScope(models.TextChoices):
+    DEMOGRAPHICS = 'DEMOGRAPHICS', 'Demographic & Identity Information'
+    LOCATION_CONTACT = 'LOCATION_CONTACT', 'Location, Address & Contact Details'
+    CLINICAL_VITALS = 'CLINICAL_VITALS', 'Clinical Vitals & Measurements'
+    MEDICAL_HISTORY = 'MEDICAL_HISTORY', 'Diagnosis, Conditions & Care Plans'
+    MEDICATION_PLAN = 'MEDICATION_PLAN', 'Prescription & Medication Administration'
+    FULL_CLINICAL = 'FULL_CLINICAL', 'Full Comprehensive Clinical Record'
+
+
+class ConsentPurpose(models.TextChoices):
+    DIRECT_TREATMENT = 'DIRECT_TREATMENT', 'Direct Clinical Treatment & Consultation'
+    EMERGENCY_CARE = 'EMERGENCY_CARE', 'Emergency & Ambulance Resuscitation'
+    HOME_VISIT_CARE = 'HOME_VISIT_CARE', 'Palliative Home Visit & Nursing Care'
+    VOLUNTEER_LOGISTICS = 'VOLUNTEER_LOGISTICS', 'Volunteer Transportation & Welfare Delivery'
+    EQUIPMENT_SUPPORT = 'EQUIPMENT_SUPPORT', 'Medical Equipment Loan & Maintenance'
+    RESEARCH_AUDIT = 'RESEARCH_AUDIT', 'Anonymized Clinical Governance & Research'
+
+
+class ConsentStatus(models.TextChoices):
+    ACTIVE = 'ACTIVE', 'Active Consent'
+    REVOKED = 'REVOKED', 'Revoked by Patient / Caregiver'
+    EXPIRED = 'EXPIRED', 'Expired'
+
+
+class PatientConsent(models.Model):
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='consent_records')
+    granted_to_role = models.CharField(max_length=50, blank=True, default='')  # e.g., VOLUNTEER, AMBULANCE_DRIVER, DOCTOR
+    granted_to_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='granted_patient_consents')
+    purpose = models.CharField(max_length=50, choices=ConsentPurpose.choices, default=ConsentPurpose.DIRECT_TREATMENT)
+    allowed_scopes = models.JSONField(default=list)  # list of PatientDataScope values
+    status = models.CharField(max_length=20, choices=ConsentStatus.choices, default=ConsentStatus.ACTIVE)
+    consent_artifact_type = models.CharField(max_length=50, default='DIGITAL_OTP')  # DIGITAL_OTP, SIGNED_PAPER, VERBAL_WITNESSED
+    witness_name = models.CharField(max_length=150, blank=True, default='')
+    valid_from = models.DateTimeField(default=timezone.now)
+    valid_until = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revocation_reason = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def is_currently_valid(self, requested_scope: str = None) -> bool:
+        if self.status != ConsentStatus.ACTIVE:
+            return False
+        if self.valid_until and timezone.now() > self.valid_until:
+            return False
+        if requested_scope:
+            return (requested_scope in self.allowed_scopes) or (PatientDataScope.FULL_CLINICAL in self.allowed_scopes)
+        return True
+
+    def __str__(self):
+        return f"Consent for {self.patient.name} [{self.purpose}] ({self.status})"
+
+
 class PatientAuditLog(models.Model):
     patient = models.ForeignKey(Patient, on_delete=models.SET_NULL, null=True, blank=True, related_name='audit_logs')
     user_username = models.CharField(max_length=150)
     user_role = models.CharField(max_length=50, blank=True)
     organization_name = models.CharField(max_length=200, blank=True)
-    action = models.CharField(max_length=50)  # e.g., VIEW, CREATE, UPDATE, DELETE, ADD_VITALS, GRANT_CAREGIVER
+    action = models.CharField(max_length=50)  # e.g., VIEW, CREATE, UPDATE, DELETE, ADD_VITALS, GRANT_CAREGIVER, CONSENT_GRANTED, CONSENT_REVOKED
     ip_address = models.CharField(max_length=50, blank=True, default='')
     details = models.TextField(blank=True, default='')
+    previous_hash = models.CharField(max_length=64, blank=True, default='')
+    integrity_hash = models.CharField(max_length=64, blank=True, default='')
     timestamp = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ['-timestamp']
 
+    def save(self, *args, **kwargs):
+        import hashlib
+        if not self.previous_hash:
+            last_entry = PatientAuditLog.objects.order_by('-id').first()
+            if last_entry and last_entry.integrity_hash:
+                self.previous_hash = last_entry.integrity_hash
+            else:
+                self.previous_hash = 'GENESIS_BLOCK_0000000000000000000000000000000000000000000000000000'
+        
+        payload = f"{self.user_username}|{self.user_role}|{self.action}|{self.details}|{self.previous_hash}"
+        self.integrity_hash = hashlib.sha256(payload.encode('utf-8')).hexdigest()
+        super().save(*args, **kwargs)
+
     def __str__(self):
-        return f"[{self.timestamp.strftime('%Y-%m-%d %H:%M')}] {self.user_username} - {self.action} on {self.patient}"
+        return f"[{self.timestamp.strftime('%Y-%m-%d %H:%M')}] {self.user_username} - {self.action} on {self.patient} (Hash: {self.integrity_hash[:8]}...)"
+
+    @classmethod
+    def verify_integrity_chain(cls, patient: 'Patient' = None):
+        """
+        Verifies the cryptographic SHA-256 chain of custody for audit logs.
+        Returns: (is_valid: bool, total_verified: int, errors: list)
+        """
+        import hashlib
+        qs = cls.objects.all().order_by('id')
+        if patient:
+            qs = qs.filter(patient=patient)
+
+        logs = list(qs)
+        if not logs:
+            return True, 0, []
+
+        errors = []
+        for i, log in enumerate(logs):
+            if i > 0:
+                expected_prev = logs[i-1].integrity_hash
+                if log.previous_hash != expected_prev:
+                    errors.append(f"Broken chain link at Log #{log.id}: previous_hash '{log.previous_hash}' != prior hash '{expected_prev}'")
+
+            payload = f"{log.user_username}|{log.user_role}|{log.action}|{log.details}|{log.previous_hash}"
+            recomputed = hashlib.sha256(payload.encode('utf-8')).hexdigest()
+            if log.integrity_hash != recomputed:
+                errors.append(f"Tampered entry at Log #{log.id}: stored hash '{log.integrity_hash}' != recomputed '{recomputed}'")
+
+        return len(errors) == 0, len(logs), errors
+
+
+
+class BreakGlassReviewStatus(models.TextChoices):
+    PENDING_AUDIT_REVIEW = 'PENDING_AUDIT_REVIEW', 'Pending Administrator Audit Review'
+    APPROVED_JUSTIFIED = 'APPROVED_JUSTIFIED', 'Approved as Clinically Justified'
+    FLAGGED_POTENTIAL_MISUSE = 'FLAGGED_POTENTIAL_MISUSE', 'Flagged for Clinical Governance Investigation'
+
+
+class BreakGlassEventReview(models.Model):
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='break_glass_events')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='break_glass_invocations')
+    user_role = models.CharField(max_length=50)
+    justification_reason = models.TextField()
+    accessed_scopes = models.JSONField(default=list)
+    duration_minutes = models.IntegerField(default=60)
+    review_status = models.CharField(max_length=40, choices=BreakGlassReviewStatus.choices, default=BreakGlassReviewStatus.PENDING_AUDIT_REVIEW)
+    reviewed_by_admin = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='reviewed_break_glass_audits')
+    admin_review_notes = models.TextField(blank=True, default='')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"Break-Glass on {self.patient.name} by {self.user} ({self.review_status})"
+
+
+class CareTaskType(models.TextChoices):
+    ASSESSMENT = 'ASSESSMENT', 'Initial / Periodic Assessment'
+    NURSE_VISIT = 'NURSE_VISIT', 'Palliative Nurse Visit'
+    DOCTOR_REVIEW = 'DOCTOR_REVIEW', 'Doctor Clinical Review'
+    MEDICATION_FOLLOWUP = 'MEDICATION_FOLLOWUP', 'Medication & Adherence Follow-up'
+    CAREGIVER_CALLBACK = 'CAREGIVER_CALLBACK', 'Caregiver Callback / Support'
+    LAB_TEST = 'LAB_TEST', 'Diagnostic / Lab Test Collection'
+    EQUIPMENT_DELIVERY = 'EQUIPMENT_DELIVERY', 'Equipment Delivery & Maintenance'
+    GENERAL = 'GENERAL', 'General Coordination Task'
+
+
+class CareTaskPriority(models.TextChoices):
+    CRITICAL = 'CRITICAL', 'Critical Priority'
+    HIGH = 'HIGH', 'High Priority'
+    MEDIUM = 'MEDIUM', 'Medium Priority'
+    LOW = 'LOW', 'Low Priority'
+
+
+class CareTaskStatus(models.TextChoices):
+    PENDING = 'PENDING', 'Pending'
+    IN_PROGRESS = 'IN_PROGRESS', 'In Progress'
+    COMPLETED = 'COMPLETED', 'Completed'
+    ESCALATED = 'ESCALATED', 'Escalated'
+    CANCELLED = 'CANCELLED', 'Cancelled'
+
+
+class CareTask(models.Model):
+    """Core Operational Task entity driven by the CareTask Engine."""
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='care_tasks')
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='care_tasks')
+    task_type = models.CharField(max_length=50, choices=CareTaskType.choices, default=CareTaskType.GENERAL)
+    title = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default='')
+    priority = models.CharField(max_length=20, choices=CareTaskPriority.choices, default=CareTaskPriority.MEDIUM)
+    status = models.CharField(max_length=20, choices=CareTaskStatus.choices, default=CareTaskStatus.PENDING)
+    due_date = models.DateTimeField(null=True, blank=True)
+    assigned_to_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='assigned_care_tasks')
+    assigned_to_role = models.CharField(max_length=50, blank=True, default='')
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='created_care_tasks')
+    is_escalated = models.BooleanField(default=False)
+    escalation_reason = models.TextField(blank=True, default='')
+    completion_evidence = models.TextField(blank=True, default='')
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"[{self.priority}] {self.title} for {self.patient.name} ({self.status})"
+
+
+class PrescriptionStatus(models.TextChoices):
+    DRAFT = 'DRAFT', 'Draft'
+    ACTIVE = 'ACTIVE', 'Active / Signed'
+    DISPENSED = 'DISPENSED', 'Dispensed by Pharmacy'
+    CANCELLED = 'CANCELLED', 'Cancelled'
+    EXPIRED = 'EXPIRED', 'Expired'
+
+
+class Prescription(models.Model):
+    """Clinically signed prescription with structured cryptographic integrity envelope."""
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='prescriptions')
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='prescriptions')
+    doctor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='authored_prescriptions')
+    medications = models.JSONField(default=list)
+    clinical_indication = models.TextField(blank=True, default='')
+    cds_alerts_acknowledged = models.JSONField(default=list)
+    cds_override_reason = models.TextField(blank=True, default='')
+    
+    # Cryptographic Signing & Clinical Authority Verification
+    is_signed = models.BooleanField(default=False)
+    signed_at = models.DateTimeField(null=True, blank=True)
+    signer_medical_reg_no = models.CharField(max_length=100, blank=True, default='')
+    signing_algorithm = models.CharField(max_length=50, default='ECDSA-SHA256')
+    signed_payload_digest = models.CharField(max_length=64, blank=True, default='')
+    signature_bytes = models.TextField(blank=True, default='')
+    timestamp_token = models.TextField(blank=True, default='')
+    
+    status = models.CharField(max_length=30, choices=PrescriptionStatus.choices, default=PrescriptionStatus.ACTIVE)
+    dispensed_by_pharmacist = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='dispensed_prescriptions')
+    dispensed_at = models.DateTimeField(null=True, blank=True)
+    dispense_notes = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        sign_label = f"Signed by {self.signer_medical_reg_no}" if self.is_signed else "Draft / Unsigned"
+        return f"Prescription #{self.id} for {self.patient.name} ({sign_label})"
+
+
+# Export / Register Phase 19 Clinical Models
+from .clinical_models import (
+    ClinicalEncounter, EncounterType, EncounterStatus,
+    ProblemList, ProblemSeverity, ClinicalStatus,
+    MedicationAdministrationRecord, MedicationRoute,
+    ClinicalReferral, ReferralUrgency, ReferralStatus
+)
+
+
+

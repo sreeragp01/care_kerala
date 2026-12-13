@@ -1,12 +1,16 @@
 import os
-from celery import Celery
 
-os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
+try:
+    from celery import Celery
 
-app = Celery('carelink_kerala')
-app.config_from_object('django.conf:settings', namespace='CELERY')
-app.autodiscover_tasks()
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
 
-@app.task(bind=True)
-def debug_task(self):
-    print(f'Request: {self.request!r}')
+    app = Celery('carelink_kerala')
+    app.config_from_object('django.conf:settings', namespace='CELERY')
+    app.autodiscover_tasks()
+
+    @app.task(bind=True)
+    def debug_task(self):
+        print(f'Request: {self.request!r}')
+except ImportError:
+    app = None

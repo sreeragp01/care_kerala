@@ -69,3 +69,65 @@ class NotificationPreference(models.Model):
 
     def __str__(self):
         return f"Notification Preferences for {self.user.username}"
+
+
+class NotificationChannel(models.TextChoices):
+    IN_APP = 'IN_APP', 'In-App Notification'
+    FCM_PUSH = 'FCM_PUSH', 'Firebase Cloud Messaging Push'
+    SMS = 'SMS', 'SMS Gateway Fallback'
+    WHATSAPP = 'WHATSAPP', 'WhatsApp Business Messaging'
+
+
+class NotificationDispatchStatus(models.TextChoices):
+    DISPATCHED = 'DISPATCHED', 'Dispatched to Provider'
+    DELIVERED = 'DELIVERED', 'Confirmed Delivered'
+    FALLBACK_TRIGGERED = 'FALLBACK_TRIGGERED', 'Primary Failed, Fallback Engaged'
+    FAILED = 'FAILED', 'All Dispatch Channels Failed'
+
+
+class NotificationDispatchLog(models.Model):
+    alert = models.ForeignKey(ClinicalAlert, on_delete=models.CASCADE, null=True, blank=True, related_name='dispatches')
+    recipient_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+    recipient_target = models.CharField(max_length=255)  # Phone number, FCM token or Email
+    channel = models.CharField(max_length=30, choices=NotificationChannel.choices, default=NotificationChannel.IN_APP)
+    priority = models.CharField(max_length=20, default='NORMAL')  # NORMAL, HIGH, CRITICAL
+    status = models.CharField(max_length=30, choices=NotificationDispatchStatus.choices, default=NotificationDispatchStatus.DISPATCHED)
+    delivery_receipt = models.TextField(blank=True, default='')
+    dispatched_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-dispatched_at']
+
+    def __str__(self):
+        return f"[{self.channel}] -> {self.recipient_target} ({self.status})"
+
+
+class DisasterType(models.TextChoices):
+    FLOOD = 'FLOOD', 'Monsoon Flood & Waterlogging'
+    LANDSLIDE = 'LANDSLIDE', 'Landslide & Mudslide Emergency'
+    EPIDEMIC = 'EPIDEMIC', 'Epidemic / Disease Outbreak'
+    CYCLONE = 'CYCLONE', 'Coastal Cyclone / Storm'
+    MASS_CASUALTY = 'MASS_CASUALTY', 'Mass Casualty Transportation Incident'
+
+
+class DisasterIncident(models.Model):
+    title = models.CharField(max_length=255)
+    disaster_type = models.CharField(max_length=30, choices=DisasterType.choices, default=DisasterType.FLOOD)
+    description = models.TextField(blank=True, default='')
+    affected_districts = models.JSONField(default=list)  # ['Wayanad', 'Idukki', 'Ernakulam']
+    affected_wards = models.JSONField(default=list)
+    is_active = models.BooleanField(default=False)
+    evacuation_shelters = models.JSONField(default=list)  # [{'name': 'Relief Camp A', 'capacity': 150, 'bedridden_capacity': 20}]
+    emergency_helpline = models.CharField(max_length=50, default='1077')  # Kerala State Disaster Management Authority Helpline
+    activated_by = models.CharField(max_length=150, blank=True, default='State Disaster Coordinator')
+    activated_at = models.DateTimeField(null=True, blank=True)
+    deactivated_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.title} ({'ACTIVE' if self.is_active else 'INACTIVE'})"
+
+

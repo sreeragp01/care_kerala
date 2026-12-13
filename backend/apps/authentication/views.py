@@ -256,23 +256,111 @@ class VerifyPhoneOtpView(APIView):
 class LivenessHealthView(APIView):
     permission_classes = [permissions.AllowAny]
     def get(self, request):
-        return Response({'status': 'live', 'timestamp': timezone.now().isoformat()})
+        return Response({'status': 'alive', 'timestamp': timezone.now().isoformat()})
 
 class ReadinessHealthView(APIView):
     permission_classes = [permissions.AllowAny]
     def get(self, request):
-        return Response({'status': 'ready', 'database': 'connected', 'timestamp': timezone.now().isoformat()})
+        return Response({'status': 'healthy', 'database': 'connected', 'timestamp': timezone.now().isoformat()})
 
 class SystemMetricsView(APIView):
     permission_classes = [permissions.AllowAny]
     def get(self, request):
+        from apps.patients.models import Patient
+        from apps.visits.models import HomeVisit
+        from apps.blood_donors.models import BloodRequest
+        from apps.inventory.models import MedicineItem
+        from apps.organizations.models import Organization
+
+        org = Organization.objects.first()
+        p_qs = Patient.objects.filter(organization=org) if org else Patient.objects.all()
+        v_qs = HomeVisit.objects.filter(patient__organization=org, scheduled_date=timezone.now().date()) if org else HomeVisit.objects.filter(scheduled_date=timezone.now().date())
+        b_qs = BloodRequest.objects.filter(organization=org) if org else BloodRequest.objects.all()
+        low_stock_cnt = MedicineItem.objects.filter(organization=org, stock_quantity__lte=20).count() if org else MedicineItem.objects.filter(stock_quantity__lte=20).count()
+
         return Response({
             'status': 'healthy',
-            'active_tenants': 3,
+            'organization': org.name if org else 'All Organizations',
+            'active_tenants': Organization.objects.count(),
             'sms_gateway': 'active',
             'smtp_gateway': 'active',
-            'version': '1.0.0'
+            'version': '1.0.0',
+            'metrics': {
+                'total_patients': p_qs.count(),
+                'todays_visits': v_qs.count(),
+                'active_blood_requests': b_qs.count(),
+                'low_stock_items': low_stock_cnt,
+            },
+            'timestamp': timezone.now().isoformat()
         })
+
+
+
+class ObservabilityTelemetryView(APIView):
+    """Subsystem Observability & Reliability Telemetry API."""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        from apps.visits.models import SyncMutationLog, SyncOperationStatus
+        from apps.alerts.models import NotificationDispatchLog, NotificationDispatchStatus
+        from apps.patients.models import BreakGlassEventReview, BreakGlassReviewStatus
+        from apps.ai_services.models import ClinicalDecisionSupportLog, CDSReviewStatus
+
+        # 1. Sync Health Metrics
+        total_sync_ops = SyncMutationLog.objects.count()
+        applied_sync = SyncMutationLog.objects.filter(status=SyncOperationStatus.APPLIED).count()
+        dup_sync = SyncMutationLog.objects.filter(status=SyncOperationStatus.IDEMPOTENT_IGNORED).count()
+        conflict_sync = SyncMutationLog.objects.filter(status__in=[SyncOperationStatus.MERGED, SyncOperationStatus.CONFLICT_RESOLVED]).count()
+        rejected_sync = SyncMutationLog.objects.filter(status=SyncOperationStatus.REJECTED).count()
+        sync_error_rate = round((rejected_sync / total_sync_ops * 100), 2) if total_sync_ops > 0 else 0.0
+
+        # 2. Notification Dispatch Metrics
+        total_dispatches = NotificationDispatchLog.objects.count()
+        delivered_dispatches = NotificationDispatchLog.objects.filter(status=NotificationDispatchStatus.DELIVERED).count()
+        fallback_dispatches = NotificationDispatchLog.objects.filter(status=NotificationDispatchStatus.FALLBACK_TRIGGERED).count()
+        failed_dispatches = NotificationDispatchLog.objects.filter(status=NotificationDispatchStatus.FAILED).count()
+        notification_delivery_rate = round((delivered_dispatches / total_dispatches * 100), 2) if total_dispatches > 0 else 100.0
+
+        # 3. Break-Glass Governance Metrics
+        total_break_glass = BreakGlassEventReview.objects.count()
+        pending_audit_reviews = BreakGlassEventReview.objects.filter(review_status=BreakGlassReviewStatus.PENDING_AUDIT_REVIEW).count()
+
+        # 4. Clinical Decision Support Metrics
+        total_cds = ClinicalDecisionSupportLog.objects.count()
+        overridden_cds = ClinicalDecisionSupportLog.objects.filter(review_status=CDSReviewStatus.OVERRIDDEN).count()
+        accepted_cds = ClinicalDecisionSupportLog.objects.filter(review_status=CDSReviewStatus.ACCEPTED).count()
+        pending_cds = ClinicalDecisionSupportLog.objects.filter(review_status=CDSReviewStatus.PENDING_REVIEW).count()
+        override_rate = round((overridden_cds / total_cds * 100), 2) if total_cds > 0 else 0.0
+
+        return Response({
+            "status": "OPERATIONAL_STABLE",
+            "timestamp": timezone.now().isoformat(),
+            "sync_subsystem": {
+                "total_mutations_processed": total_sync_ops,
+                "applied_count": applied_sync,
+                "idempotent_duplicates_handled": dup_sync,
+                "conflicts_resolved": conflict_sync,
+                "rejected_count": rejected_sync,
+                "sync_error_rate_percent": sync_error_rate
+            },
+            "notification_subsystem": {
+                "total_dispatches": total_dispatches,
+                "delivered_count": delivered_dispatches,
+                "fallback_count": fallback_dispatches,
+                "failed_count": failed_dispatches,
+                "delivery_success_rate_percent": notification_delivery_rate
+            },
+            "clinical_governance": {
+                "total_break_glass_events": total_break_glass,
+                "pending_break_glass_audits": pending_audit_reviews,
+                "total_cds_evaluations": total_cds,
+                "cds_accepted_count": accepted_cds,
+                "cds_overridden_count": overridden_cds,
+                "cds_pending_review_count": pending_cds,
+                "clinician_override_rate_percent": override_rate
+            }
+        }, status=200)
+
 
 
 

@@ -804,3 +804,10 @@ class DomainEventLog(models.Model):
     def __str__(self):
         return f"[{self.event_type}] {self.entity_type} #{self.entity_id} - {self.title}"
 
+# Export Phase 21 Emergency Models
+from .emergency_models import (
+    IncidentPriority, IncidentType, IncidentStatus,
+    EmergencyIncident, AmbulanceStatus, AmbulanceLocation,
+    IncidentDispatch
+)
+
