@@ -27,7 +27,7 @@ class AppStateProvider extends ChangeNotifier {
   String? get refreshToken => _refreshToken;
 
   // Backend API URL State
-  String _apiBaseUrl = 'http://127.0.0.1:8000/api';
+  String _apiBaseUrl = 'https://carelink-kerala-api.onrender.com/api';
   String get apiBaseUrl => _apiBaseUrl;
 
   // Notification Preferences

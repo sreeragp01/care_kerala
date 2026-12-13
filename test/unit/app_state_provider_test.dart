@@ -26,7 +26,7 @@ void main() {
 
 
     test('API Base URL Configuration', () {
-      expect(state.apiBaseUrl, contains('127.0.0.1:8000'));
+      expect(state.apiBaseUrl, 'https://carelink-kerala-api.onrender.com/api');
       state.setApiBaseUrl('https://carelink.kerala.gov.in/api');
       expect(state.apiBaseUrl, 'https://carelink.kerala.gov.in/api');
     });

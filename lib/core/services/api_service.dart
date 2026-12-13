@@ -6,7 +6,7 @@ import '../models/patient_model.dart';
 
 class ApiService {
   // Configurable Backend API Endpoint
-  static String baseUrl = 'http://127.0.0.1:8000/api';
+  static String baseUrl = 'https://carelink-kerala-api.onrender.com/api';
   static String? authToken;
   static String? activeTenantId;
 
